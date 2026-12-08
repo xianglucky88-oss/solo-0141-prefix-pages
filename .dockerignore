@@ -1,7 +1,7 @@
-.git
-**/__pycache__
-.venv
-.env*
-*.pyc
-build
-dist
+**
+!prefixpages/
+!prefixpages/**
+!scripts/
+!scripts/**
+**/__pycache__/
+**/*.py[cod]

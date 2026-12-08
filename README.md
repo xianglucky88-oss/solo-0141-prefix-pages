@@ -46,3 +46,23 @@ assert result.logits == engine.cold(scope, request)
 | `PrefixEngine.run` | 尾部只参与当前请求且长短请求均保留结果 | 非法 token 和空输入在计算前拒绝 |
 
 `python3 -B -m scripts.verify <workflow>` 可独立运行一个工作流。完整接口、数据契约和验证边界见 [PROJECT_SPEC.md](PROJECT_SPEC.md)。独立测试套件暂缓，仓库提供生产接口的有界工作流检查。
+
+### 受限的推理解码调度
+
+```python
+from prefixpages import DecodeScheduler, PrefixEngine, Scope
+from prefixpages.fixtures import small_model
+
+engine = PrefixEngine(block_size=2, capacity_pages=16)
+target, draft = Scope("target"), Scope("draft")
+engine.register(target, small_model())
+engine.register(draft, small_model(adapter_strength=0.05))
+scheduler = DecodeScheduler(engine, max_context=64, max_requests=4, max_span=4)
+scheduler.submit("request-1", target, (0, 1, 2), max_new_tokens=4, draft=draft)
+while scheduler.status("request-1").state == "ready":
+    for event in scheduler.tick(token_budget=2):
+        print(event.request_id, event.offset, event.span.tokens)
+status = scheduler.collect("request-1")
+```
+
+目标模型以一次前缀轨迹核对草稿跨度。首个分歧位置以目标 token 纠正，从该位置停止验证后缀。每次 `tick` 在就绪队列间轮转，预算按发出的目标位置扣除。暂停保留已生成上下文，取消后可回收会话。页全部被租约固定时可冷算。

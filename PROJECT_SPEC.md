@@ -41,3 +41,11 @@
 | `tail` | `PrefixEngine.run` | 尾部只参与当前请求且长短请求均保留结果 | 非法 token 和空输入在计算前拒绝 |
 
 每个工作流由 `.project-runtime.json` 中的命令以实际公开接口执行，并输出结构化观察值。`compileall` 检查字节码构建。独立测试套件暂缓。
+
+## 目标验证轨迹、草稿纠错与受限会话调度
+
+- `DecodeScheduler.tick` 执行目标验证连续草稿。接受连续匹配位置且等同独立冷贪心。边界为序列配额限制批内长度。
+- `DecodeScheduler.tick` 执行首处不一致纠错。只保留首处不一致前的草稿并补目标 token。边界为错误后缀不得写入生成历史。
+- `DecodeScheduler.tick` 执行受限预算下轮转。下个 tick 从待服务请求继续。边界为总发出 token 不超预算。
+- `DecodeScheduler.collect` 执行暂停、终止及会话回收。终止原因与已发 token 均可取得。边界为活动请求不可提前收取。
+- `PrefixEngine.greedy_trace` 执行全部页锁定时的冷轨迹。冷路径与独立目标贪心结果一致。边界为无法分配新页不破坏既有租约。

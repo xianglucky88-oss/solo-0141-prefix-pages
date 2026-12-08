@@ -63,6 +63,16 @@
         "prefixpages/execution.py",
         "prefixpages/engine.py"
       ]
+    },
+    {
+      "id": "decode",
+      "responsibility": "目标验证轨迹、草稿纠错与受限会话调度",
+      "paths": [
+        "prefixpages/trace.py",
+        "prefixpages/decode_step.py",
+        "prefixpages/session.py",
+        "prefixpages/scheduling.py"
+      ]
     }
   ],
   "workflows": [
@@ -155,6 +165,91 @@
       "success": "尾部只参与当前请求且长短请求均保留结果",
       "failure": "非法 token 和空输入在计算前拒绝",
       "verification": "python3 -B -m scripts.verify tail"
+    },
+    {
+      "id": "agreement",
+      "name": "目标验证连续草稿",
+      "entry": "DecodeScheduler.tick",
+      "module_ids": [
+        "decode",
+        "engine",
+        "attention"
+      ],
+      "steps": [
+        "用草稿提出多位置并以目标轨迹验证",
+        "接受连续匹配位置且等同独立冷贪心"
+      ],
+      "success": "接受连续匹配位置且等同独立冷贪心",
+      "failure": "序列配额限制批内长度",
+      "verification": "python3 -B -m scripts.verify agreement"
+    },
+    {
+      "id": "correction",
+      "name": "首处不一致纠错",
+      "entry": "DecodeScheduler.tick",
+      "module_ids": [
+        "decode",
+        "engine",
+        "attention"
+      ],
+      "steps": [
+        "注入确定性不同的草稿模型",
+        "只保留首处不一致前的草稿并补目标 token"
+      ],
+      "success": "只保留首处不一致前的草稿并补目标 token",
+      "failure": "错误后缀不得写入生成历史",
+      "verification": "python3 -B -m scripts.verify correction"
+    },
+    {
+      "id": "fairness",
+      "name": "受限预算下轮转",
+      "entry": "DecodeScheduler.tick",
+      "module_ids": [
+        "decode",
+        "runtime",
+        "memory"
+      ],
+      "steps": [
+        "多个会话争用小于队列长度的 token 预算",
+        "下个 tick 从待服务请求继续"
+      ],
+      "success": "下个 tick 从待服务请求继续",
+      "failure": "总发出 token 不超预算",
+      "verification": "python3 -B -m scripts.verify fairness"
+    },
+    {
+      "id": "lifecycle",
+      "name": "暂停、终止及会话回收",
+      "entry": "DecodeScheduler.collect",
+      "module_ids": [
+        "decode",
+        "runtime",
+        "engine"
+      ],
+      "steps": [
+        "暂停后恢复会话并在 EOS 或取消时收取",
+        "终止原因与已发 token 均可取得"
+      ],
+      "success": "终止原因与已发 token 均可取得",
+      "failure": "活动请求不可提前收取",
+      "verification": "python3 -B -m scripts.verify lifecycle"
+    },
+    {
+      "id": "pinned",
+      "name": "全部页锁定时的冷轨迹",
+      "entry": "PrefixEngine.greedy_trace",
+      "module_ids": [
+        "decode",
+        "memory",
+        "index"
+      ],
+      "steps": [
+        "固定不相交的 KV 页后继续解码",
+        "冷路径与独立目标贪心结果一致"
+      ],
+      "success": "冷路径与独立目标贪心结果一致",
+      "failure": "无法分配新页不破坏既有租约",
+      "verification": "python3 -B -m scripts.verify pinned"
     }
   ],
   "complexity": {
@@ -163,7 +258,12 @@
       "模型权重与适配器隔离",
       "受容量约束的叶块淘汰",
       "请求级页租约",
-      "不完整块请求可见性"
+      "不完整块请求可见性",
+      "目标验证连续草稿",
+      "首处不一致纠错",
+      "受限预算下轮转",
+      "暂停、终止及会话回收",
+      "全部页锁定时的冷轨迹"
     ]
   }
 }

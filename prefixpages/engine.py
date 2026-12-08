@@ -53,3 +53,29 @@ class PrefixEngine:
         with self._lock:
             arena = self._arena
             return CacheStats(arena.capacity, len(arena.pages), len(arena.pins.counts), sum(arena.pins.counts.values()), arena.evictions)
+
+    def check_request(self, scope, tokens):
+        """Validate a prompt and give its vocabulary size without touching cache recency."""
+        with self._lock:
+            _, model, prompt = self._request(scope, tokens)
+            return prompt, len(model.embeddings)
+
+    def greedy_trace(self, scope, prompt, suffix=()):
+        """Evaluate successive teacher-forced choices with a single target KV history."""
+        from .eviction import CapacityError
+        from .trace import greedy_trace
+
+        suffix = tuple(suffix)
+        with self._lock:
+            root, model, tokens = self._request(scope, prompt)
+            if suffix:
+                validate_tokens(suffix, len(model.embeddings))
+            blocks, _ = chunk_tokens(tokens, self._block_size)
+            try:
+                lease, reused = reserve(self._arena, self._lock, model, root, blocks, self._block_size)
+            except CapacityError:
+                lease = None
+        if lease is None:
+            return greedy_trace(model, tokens, suffix, (), 0, True)
+        with lease:
+            return greedy_trace(model, tokens, suffix, lease.pages, reused, False)

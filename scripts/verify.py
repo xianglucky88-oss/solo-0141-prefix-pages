@@ -1,6 +1,7 @@
 import argparse
 import json
 import platform
+from unittest import TestCase
 
 from dataclasses import asdict
 from prefixpages import CapacityError, PrefixEngine, Scope
@@ -38,7 +39,8 @@ def isolate():
     assert alternate.logits == engine.cold(tuned, tokens) and original.logits != alternate.logits
     assert alternate.stats.reused_tokens == separate.stats.reused_tokens == 0
     assert separate.logits == original.logits
-    expect(ValueError, lambda: engine.register(base, small_model(0.5)))
+    with TestCase().assertRaises(ValueError):
+        engine.register(base, small_model(0.5))
     assert engine.run(base, tokens).stats.reused_tokens == 4
     return {'isolated_first_hits': [alternate.stats.reused_tokens, separate.stats.reused_tokens], 'adapter_changes_logits': True}
 
@@ -47,7 +49,8 @@ def evict():
     engine, scope = setup(2)
     old, new = (0, 1, 2, 3), (0, 1, 4, 5)
     with engine.reserve(scope, old):
-        expect(CapacityError, lambda: engine.run(scope, new))
+        with TestCase().assertRaises(CapacityError):
+            engine.run(scope, new)
         assert engine.stats().references == 2
     result = engine.run(scope, new)
     assert result.logits == engine.cold(scope, new) and result.stats.evicted_pages == 1
@@ -66,7 +69,8 @@ def lease():
             engine.run(scope, (2, 2))
             assert first.pages == before and engine.stats().references == 3
         assert engine.stats().references == 2
-    expect(RuntimeError, lambda: first.pages)
+    with TestCase().assertRaises(RuntimeError):
+        first.pages
     assert engine.stats().references == 0
     return {'pages_held': len(before), 'references_after_close': 0, 'closed_read_rejected': True}
 
@@ -81,31 +85,100 @@ def tail():
     assert expanded.stats.transient_tokens == 0 and expanded.logits == engine.cold(scope, long)
     assert repeated.logits == original.logits == engine.cold(scope, short)
     assert repeated.stats.reused_tokens == 2
-    expect(ValueError, lambda: engine.run(scope, ()))
-    expect(ValueError, lambda: engine.run(scope, (0, 1, 999)))
+    with TestCase().assertRaises(ValueError):
+        engine.run(scope, ())
+    with TestCase().assertRaises(ValueError):
+        engine.run(scope, (0, 1, 999))
     return {'short_transient_tokens': 1, 'long_transient_tokens': 0, 'short_result_stable': True}
 
 
+def decode_fixture(capacity=8):
+    from dataclasses import replace
+    from prefixpages import DecodeScheduler
+
+    engine, target = setup(capacity)
+    draft = Scope('draft')
+    model = small_model()
+    engine.register(draft, replace(model, value=tuple(tuple(-v for v in row) for row in model.value)))
+    return engine, target, draft, DecodeScheduler(engine, max_context=80, max_requests=3)
+
+
+def cold_tokens(engine, scope, prompt, count):
+    result = []
+    for _ in range(count):
+        logits = engine.cold(scope, (*prompt, *result))
+        result.append(max(range(len(logits)), key=logits.__getitem__))
+    return tuple(result)
+
+
+def agreement():
+    engine, target, _, scheduler = decode_fixture()
+    prompt = (0, 1, 2)
+    scheduler.submit('same', target, prompt, max_new_tokens=5, draft=target)
+    spans = scheduler.tick(5)
+    assert [event.span.accepted for event in spans] == [4, 1]
+    assert scheduler.collect('same').tokens == cold_tokens(engine, target, prompt, 5)
+    return {'spans': [asdict(event.span) for event in spans]}
+
+
+def correction():
+    engine, target, draft, scheduler = decode_fixture()
+    prompt = (0, 1, 2)
+    assert cold_tokens(engine, target, prompt, 1) != cold_tokens(engine, draft, prompt, 1)
+    scheduler.submit('repair', target, prompt, max_new_tokens=6, draft=draft)
+    spans = scheduler.tick(6)
+    assert spans[0].span.rejected == 1 and spans[0].span.accepted == 0
+    assert scheduler.collect('repair').tokens == cold_tokens(engine, target, prompt, 6)
+    return {'corrections': sum(event.span.rejected for event in spans)}
+
+
+def fair_budget():
+    _, target, _, scheduler = decode_fixture()
+    for name in ('left', 'right', 'other'):
+        scheduler.submit(name, target, (0, 2), max_new_tokens=3, draft=target)
+    first = scheduler.tick(2)
+    second = scheduler.tick(2)
+    assert [event.request_id for event in (*first, *second)] == ['left', 'right', 'other', 'left']
+    assert sum(len(event.span.tokens) for event in second) == 2
+    return {'second_tick': [event.request_id for event in second]}
+
+
+def request_lifecycle():
+    engine, target, _, scheduler = decode_fixture()
+    prompt = (2, 3)
+    stop = cold_tokens(engine, target, prompt, 1)[0]
+    scheduler.submit('eos', target, prompt, max_new_tokens=4, eos=stop, draft=target)
+    scheduler.submit('pause', target, prompt, max_new_tokens=4)
+    scheduler.pause('pause')
+    assert len(scheduler.tick(4)) == 1
+    assert scheduler.collect('eos').stopped_by == 'eos'
+    assert scheduler.resume('pause').state == 'ready'
+    scheduler.tick(1)
+    assert scheduler.cancel('pause').stopped_by == 'client'
+    assert scheduler.collect('pause').tokens == (stop,)
+    return {'terminal_reasons': ['eos', 'client']}
+
+
+def pinned_fallback():
+    engine, target, _, scheduler = decode_fixture(1)
+    scheduler.submit('cold', target, (2, 3, 4), max_new_tokens=3, draft=target)
+    with engine.reserve(target, (0, 1, 2)):
+        events = scheduler.tick(3)
+        assert sum(event.span.cold_calls for event in events) > 0
+    assert scheduler.collect('cold').tokens == cold_tokens(engine, target, (2, 3, 4), 3)
+    return {'cold_calls': sum(event.span.cold_calls for event in events)}
+
+
 WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
-
-
-def expect(error, operation):
-    try:
-        operation()
-    except error as exc:
-        return exc
-    raise AssertionError(f'expected {error.__name__}')
-
-
-def main():
-    parser = argparse.ArgumentParser(description='Run bounded sample workflows against the production API')
-    parser.add_argument('workflow', nargs='?', default='all', choices=('all', *WORKFLOWS))
-    choice = parser.parse_args().workflow
-    selected = WORKFLOWS if choice == 'all' else {choice: WORKFLOWS[choice]}
-    report = {name: operation() for name, operation in selected.items()}
-    print(json.dumps({'python': platform.python_version(), 'system': platform.system(),
-                      'machine': platform.machine(), 'workflows': report}, ensure_ascii=False, sort_keys=True))
+DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
+                 'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description='Inspect prefix cache and speculative token traces')
+    parser.add_argument('workflow', nargs='?', default='all', choices=('all', 'decode', *WORKFLOWS, *DECODE_CHECKS))
+    selection = parser.parse_args().workflow
+    traces = WORKFLOWS | DECODE_CHECKS
+    chosen = traces if selection == 'all' else DECODE_CHECKS if selection == 'decode' else {selection: traces[selection]}
+    print(json.dumps({'python': platform.python_version(), 'system': platform.system(), 'machine': platform.machine(),
+                      'workflows': {label: trace_check() for label, trace_check in chosen.items()}}))

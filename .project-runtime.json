@@ -27,6 +27,26 @@
     {
       "workflow_id": "tail",
       "command": "python3 -B -m scripts.verify tail"
+    },
+    {
+      "workflow_id": "agreement",
+      "command": "python3 -B -m scripts.verify agreement"
+    },
+    {
+      "workflow_id": "correction",
+      "command": "python3 -B -m scripts.verify correction"
+    },
+    {
+      "workflow_id": "fairness",
+      "command": "python3 -B -m scripts.verify fairness"
+    },
+    {
+      "workflow_id": "lifecycle",
+      "command": "python3 -B -m scripts.verify lifecycle"
+    },
+    {
+      "workflow_id": "pinned",
+      "command": "python3 -B -m scripts.verify pinned"
     }
   ]
 }
