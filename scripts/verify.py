@@ -4,7 +4,7 @@ import platform
 from unittest import TestCase
 
 from dataclasses import asdict
-from prefixpages import CapacityError, PrefixEngine, Scope
+from prefixpages import CapacityError, DeadlineScheduler, PrefixEngine, Scope
 from prefixpages.fixtures import small_model
 
 
@@ -169,9 +169,94 @@ def pinned_fallback():
     return {'cold_calls': sum(event.span.cold_calls for event in events)}
 
 
+def deadline_commitment():
+    engine, target = setup(16)
+    scheduler = DeadlineScheduler(
+        engine, round_budgets=(2, 2, 2, 2), max_context=80, max_requests=4
+    )
+    prompt = (0, 1, 2)
+    decision = scheduler.submit('cross', target, prompt, max_new_tokens=2, deadline=4)
+    assert decision.accepted, decision.reason
+    reports = [scheduler.run_round() for _ in range(4)]
+    assert all(report.used <= report.budget for report in reports)
+    status = scheduler.status('cross')
+    expected = cold_tokens(engine, target, prompt, 2)
+    assert status.tokens == expected
+    charged = sum(event.charge.units for report in reports for event in report.events)
+    assert charged == decision.estimated_cost == 7
+    event_trace = [
+        (event.round, event.phase, event.token, event.charge.units)
+        for report in reports for event in report.events
+    ]
+
+    admission_engine, admission_target = setup(16)
+    admission = DeadlineScheduler(
+        admission_engine, round_budgets=(4, 4), max_context=80, max_requests=4
+    )
+    first = admission.submit('a', admission_target, (0, 1), max_new_tokens=2, deadline=2)
+    rejected = admission.submit('b', admission_target, (0, 1), max_new_tokens=2, deadline=2)
+    assert first.accepted and not rejected.accepted and rejected.reason
+    assert admission.status('a').state == 'ready'
+    admission.cancel('a')
+    readmitted = admission.submit('b2', admission_target, (0, 1), max_new_tokens=2, deadline=2)
+    assert readmitted.accepted, readmitted.reason
+    for _ in range(2):
+        admission.run_round()
+    assert admission.status('b2').state == 'finished'
+
+    release_engine, release_target = setup(16)
+    release_prompt = (2, 3)
+    stop = cold_tokens(release_engine, release_target, release_prompt, 1)[0]
+    release = DeadlineScheduler(
+        release_engine, round_budgets=(10, 10), max_context=80, max_requests=4
+    )
+    eos_decision = release.submit(
+        'eos', release_target, release_prompt, max_new_tokens=4, deadline=2, eos=stop
+    )
+    assert eos_decision.accepted
+    release.run_round()
+    eos_status = release.status('eos')
+    assert eos_status.stopped_by == 'eos' and eos_status.tokens == (stop,)
+    heavy = release.submit('heavy', release_target, release_prompt, max_new_tokens=4, deadline=2)
+    assert heavy.accepted, heavy.reason
+    release.run_round()
+    heavy_status = release.status('heavy')
+    assert heavy_status.state == 'finished'
+    assert heavy_status.tokens == cold_tokens(release_engine, release_target, release_prompt, 4)
+
+    spec_engine, spec_target, spec_draft, _ = decode_fixture(8)
+    speculative = DeadlineScheduler(
+        spec_engine, round_budgets=(80,), max_context=80, max_requests=4
+    )
+    spec_decision = speculative.submit(
+        'speculative', spec_target, (0, 1, 2), max_new_tokens=6, deadline=1, draft=spec_draft
+    )
+    assert spec_decision.accepted, spec_decision.reason
+    spec_report = speculative.run_round()
+    spec_status = speculative.status('speculative')
+    assert spec_status.tokens == cold_tokens(spec_engine, spec_target, (0, 1, 2), 6)
+    assert all(event.speculative for event in spec_report.events)
+    assert spec_report.used <= spec_report.budget
+
+    return {
+        'cross_round_events': event_trace,
+        'cross_tokens': list(status.tokens),
+        'expected_tokens': list(expected),
+        'charged_units': charged,
+        'rejected_reason': rejected.reason,
+        'cancel_readmitted': readmitted.accepted,
+        'eos_stop': stop,
+        'early_eos_released_capacity': heavy.accepted,
+        'speculative_tokens': list(spec_status.tokens),
+        'speculative_actual_charge': spec_report.used,
+        'budgets_respected': True,
+    }
+
+
 WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
 DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
-                 'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
+                 'lifecycle': request_lifecycle, 'pinned': pinned_fallback,
+                 'deadline': deadline_commitment}
 
 
 if __name__ == '__main__':

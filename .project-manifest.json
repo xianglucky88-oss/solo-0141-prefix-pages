@@ -250,6 +250,25 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "deadline",
+      "name": "可承诺截止的轮次解码",
+      "entry": "DeadlineScheduler.submit/run_round",
+      "module_ids": [
+        "decode",
+        "runtime",
+        "engine",
+        "attention"
+      ],
+      "steps": [
+        "调用方公布逐轮计算额度，请求在轮之间携带生成上限与截止轮到达",
+        "准入按新旧请求在冷路径、不提前结束时能否同时按期完成决定",
+        "跨轮推进提示 KV 并输出与独立目标贪心一致的公开词元"
+      ],
+      "success": "所有已接受订单在截止轮前完成且每轮计费不超过额度",
+      "failure": "容量不足时拒单且不影响已有承诺；取消或提前结束释放剩余额度",
+      "verification": "python3 -B -m scripts.verify deadline"
     }
   ],
   "complexity": {

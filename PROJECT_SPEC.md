@@ -49,3 +49,4 @@
 - `DecodeScheduler.tick` 执行受限预算下轮转。下个 tick 从待服务请求继续。边界为总发出 token 不超预算。
 - `DecodeScheduler.collect` 执行暂停、终止及会话回收。终止原因与已发 token 均可取得。边界为活动请求不可提前收取。
 - `PrefixEngine.greedy_trace` 执行全部页锁定时的冷轨迹。冷路径与独立目标贪心结果一致。边界为无法分配新页不破坏既有租约。
+- `DeadlineScheduler.submit/run_round` 执行逐轮计算额度下的截止准入与跨轮解码。准入按新旧请求在全量生成上限、无提前结束和冷路径成本下能否同时按期完成决定；已驻留且可复用的 KV 抵扣重复计费。拒单返回不可行决定且不影响已有承诺；取消、EOS 或达到上限释放尚未消耗的工作。公开词元、结束位置和逐词目标生成与独立目标贪心一致；被废弃的实际推测仍计入 `DecodeSpan.charge`。

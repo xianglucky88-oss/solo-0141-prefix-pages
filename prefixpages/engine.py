@@ -3,8 +3,10 @@ from .arena import PageArena
 from .blocks import chunk_tokens
 from .cold import evaluate
 from .execution import execute
-from .keys import root_key
+from .keys import child_key, root_key
+from .lease import PageLease
 from .metrics import CacheStats
+from .path import walk
 from .registry import ModelRegistry
 from .reservation import reserve
 from .tokens import validate_tokens
@@ -59,6 +61,48 @@ class PrefixEngine:
         with self._lock:
             _, model, prompt = self._request(scope, tokens)
             return prompt, len(model.embeddings)
+
+    def model_for(self, scope):
+        """Return the registered model for a scope (library-internal decode helpers)."""
+        with self._lock:
+            _, model = self._models.lookup(scope)
+            return model
+
+    def reusable_tokens(self, scope, tokens):
+        """Count complete cached prefix tokens that can be reused without recomputation."""
+        with self._lock:
+            root, _, prompt = self._request(scope, tokens)
+            blocks, _ = chunk_tokens(prompt, self._block_size)
+            parent = root
+            found = 0
+            for block in blocks:
+                page = self._arena.pages.get(child_key(parent, block))
+                if page is None:
+                    break
+                found += 1
+                parent = page.key
+            return found * self._block_size
+
+    def pin_reusable_prefix(self, scope, tokens):
+        """Pin only already-resident complete prefix pages without building missing pages."""
+        with self._lock:
+            root, _, prompt = self._request(scope, tokens)
+            blocks, _ = chunk_tokens(prompt, self._block_size)
+            lease = PageLease(self._arena, self._lock)
+            try:
+                found, _ = walk(self._arena, root, blocks, lease)
+            except BaseException:
+                lease.close()
+                raise
+            return lease, len(found) * self._block_size
+
+    def prepare_prefix(self, scope, tokens):
+        """Pin and build complete prefix pages; return ``(lease, reused_tokens)``."""
+        with self._lock:
+            root, model, prompt = self._request(scope, tokens)
+            blocks, _ = chunk_tokens(prompt, self._block_size)
+            lease, reused = reserve(self._arena, self._lock, model, root, blocks, self._block_size)
+            return lease, reused
 
     def greedy_trace(self, scope, prompt, suffix=()):
         """Evaluate successive teacher-forced choices with a single target KV history."""
