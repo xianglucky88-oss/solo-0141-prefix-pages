@@ -1,0 +1,32 @@
+{
+  "language": "Python 3.11.2",
+  "platform": "Linux",
+  "project_shape": "library",
+  "source_extensions": [
+    ".py"
+  ],
+  "testing": "deferred",
+  "build_command": "python3 -m compileall -q prefixpages scripts",
+  "workflow_checks": [
+    {
+      "workflow_id": "reuse",
+      "command": "python3 -B -m scripts.verify reuse"
+    },
+    {
+      "workflow_id": "isolate",
+      "command": "python3 -B -m scripts.verify isolate"
+    },
+    {
+      "workflow_id": "evict",
+      "command": "python3 -B -m scripts.verify evict"
+    },
+    {
+      "workflow_id": "lease",
+      "command": "python3 -B -m scripts.verify lease"
+    },
+    {
+      "workflow_id": "tail",
+      "command": "python3 -B -m scripts.verify tail"
+    }
+  ]
+}

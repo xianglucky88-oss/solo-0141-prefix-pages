@@ -1,0 +1,169 @@
+{
+  "name": "Prefix Pages",
+  "project_shape": "library",
+  "modules": [
+    {
+      "id": "attention",
+      "responsibility": "位置、模型投影、因果注意力和分数输出",
+      "paths": [
+        "prefixpages/model.py",
+        "prefixpages/positions.py",
+        "prefixpages/linear.py",
+        "prefixpages/projection.py",
+        "prefixpages/kv.py",
+        "prefixpages/softmax.py",
+        "prefixpages/attention.py",
+        "prefixpages/output.py",
+        "prefixpages/cold.py",
+        "prefixpages/fixtures.py"
+      ]
+    },
+    {
+      "id": "index",
+      "responsibility": "分块、基于父路径的身份索引和查找",
+      "paths": [
+        "prefixpages/blocks.py",
+        "prefixpages/keys.py",
+        "prefixpages/path.py",
+        "prefixpages/children.py"
+      ]
+    },
+    {
+      "id": "memory",
+      "responsibility": "有界页、页归属、引用计数与 LRU",
+      "paths": [
+        "prefixpages/page.py",
+        "prefixpages/arena.py",
+        "prefixpages/lru.py",
+        "prefixpages/refs.py",
+        "prefixpages/eviction.py",
+        "prefixpages/lease.py"
+      ]
+    },
+    {
+      "id": "engine",
+      "responsibility": "模型与适配器身份、缓存页构造和预留",
+      "paths": [
+        "prefixpages/identity.py",
+        "prefixpages/registry.py",
+        "prefixpages/scope.py",
+        "prefixpages/page_build.py",
+        "prefixpages/reservation.py"
+      ]
+    },
+    {
+      "id": "runtime",
+      "responsibility": "请求校验、缓存/冷执行和结果度量",
+      "paths": [
+        "prefixpages/__init__.py",
+        "prefixpages/tokens.py",
+        "prefixpages/metrics.py",
+        "prefixpages/result.py",
+        "prefixpages/tail.py",
+        "prefixpages/execution.py",
+        "prefixpages/engine.py"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "reuse",
+      "name": "完整块前缀共享",
+      "entry": "PrefixEngine.run",
+      "module_ids": [
+        "attention",
+        "index",
+        "memory",
+        "runtime"
+      ],
+      "steps": [
+        "通过 PrefixEngine.run 提交对应输入",
+        "共有 token 前缀少算且输出与冷路径一致"
+      ],
+      "success": "共有 token 前缀少算且输出与冷路径一致",
+      "failure": "分叉末块在分歧位置重新计算",
+      "verification": "python3 -B -m scripts.verify reuse"
+    },
+    {
+      "id": "isolate",
+      "name": "模型权重与适配器隔离",
+      "entry": "PrefixEngine.register",
+      "module_ids": [
+        "attention",
+        "index",
+        "engine",
+        "runtime"
+      ],
+      "steps": [
+        "通过 PrefixEngine.register 提交对应输入",
+        "不同身份进入独立索引且执行各自参数"
+      ],
+      "success": "不同身份进入独立索引且执行各自参数",
+      "failure": "已登记作用域更换参数时拒绝覆盖",
+      "verification": "python3 -B -m scripts.verify isolate"
+    },
+    {
+      "id": "evict",
+      "name": "受容量约束的叶块淘汰",
+      "entry": "PrefixEngine.run",
+      "module_ids": [
+        "memory",
+        "index",
+        "attention",
+        "runtime"
+      ],
+      "steps": [
+        "通过 PrefixEngine.run 提交对应输入",
+        "淘汰后块数在预算内且冷前缀可重算"
+      ],
+      "success": "淘汰后块数在预算内且冷前缀可重算",
+      "failure": "占用全额度时返回可重试错误并释放临时租约",
+      "verification": "python3 -B -m scripts.verify evict"
+    },
+    {
+      "id": "lease",
+      "name": "请求级页租约",
+      "entry": "PrefixEngine.reserve",
+      "module_ids": [
+        "memory",
+        "index",
+        "engine",
+        "runtime"
+      ],
+      "steps": [
+        "通过 PrefixEngine.reserve 提交对应输入",
+        "热路径持有的键值页在其他请求分配时保持有效"
+      ],
+      "success": "热路径持有的键值页在其他请求分配时保持有效",
+      "failure": "关闭租约后拒绝访问并释放引用",
+      "verification": "python3 -B -m scripts.verify lease"
+    },
+    {
+      "id": "tail",
+      "name": "不完整块请求可见性",
+      "entry": "PrefixEngine.run",
+      "module_ids": [
+        "attention",
+        "index",
+        "memory",
+        "runtime"
+      ],
+      "steps": [
+        "通过 PrefixEngine.run 提交对应输入",
+        "尾部只参与当前请求且长短请求均保留结果"
+      ],
+      "success": "尾部只参与当前请求且长短请求均保留结果",
+      "failure": "非法 token 和空输入在计算前拒绝",
+      "verification": "python3 -B -m scripts.verify tail"
+    }
+  ],
+  "complexity": {
+    "mechanisms": [
+      "完整块前缀共享",
+      "模型权重与适配器隔离",
+      "受容量约束的叶块淘汰",
+      "请求级页租约",
+      "不完整块请求可见性"
+    ]
+  }
+}
