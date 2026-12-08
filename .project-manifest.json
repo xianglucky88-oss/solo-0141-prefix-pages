@@ -73,6 +73,19 @@
         "prefixpages/session.py",
         "prefixpages/scheduling.py"
       ]
+    },
+    {
+      "id": "sampling",
+      "responsibility": "惩罚与温度采样、确定性前缀选择、非连续词表分片归并和可重放生成会话",
+      "paths": [
+        "prefixpages/sampling.py",
+        "prefixpages/distributed_sampler.py",
+        "prefixpages/distributed.py",
+        "prefixpages/sharding.py",
+        "prefixpages/coordinator.py",
+        "scripts/verify_sampling.py",
+        "scripts/verify_distributed.py"
+      ]
     }
   ],
   "workflows": [
@@ -250,6 +263,24 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "shard_sampling",
+      "name": "分片词表的可重放精确概率采样",
+      "entry": "SamplingCoordinator.sample / DistributedGenerationCoordinator.tick",
+      "module_ids": [
+        "sampling",
+        "runtime"
+      ],
+      "steps": [
+        "按可见提示和已发布词元计数扣除逐次出现惩罚并应用温度",
+        "按权重降序、全局编号升序求达到全词表概率质量的最短前缀",
+        "由四个非连续分片的摘要和流式归并得到与种子均匀抽取一致的 token",
+        "校验每步记录数、协调端驻留规模、暂停续取、交错重放和 EOS 单次交付"
+      ],
+      "success": "分片结果与完整词表参考采样逐 token 一致，资源与生命周期边界满足规格",
+      "failure": "分片重叠或缺失、温度/质量参数非法、终态会话再次发 token 时拒绝",
+      "verification": "python3 -B -m scripts.verify shard_sampling"
     }
   ],
   "complexity": {

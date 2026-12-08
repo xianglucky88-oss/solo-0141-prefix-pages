@@ -169,16 +169,33 @@ def pinned_fallback():
     return {'cold_calls': sum(event.span.cold_calls for event in events)}
 
 
+def shard_sampling():
+    """Run the standalone sharded sampling contract checks."""
+    try:
+        from scripts.verify_sampling import run_checks
+    except ImportError:  # direct execution: python scripts/verify.py shard_sampling
+        from verify_sampling import run_checks
+    return run_checks()
+
+
 WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
 DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
                  'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
+SAMPLING_CHECK = {'shard_sampling': shard_sampling}
+SAMPLING_ALIASES = (
+    'shard_sampling', 'sampling', 'sharded_sampling', 'distributed_sampling',
+    'vocab_sampling', 'shard',
+)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Inspect prefix cache and speculative token traces')
-    parser.add_argument('workflow', nargs='?', default='all', choices=('all', 'decode', *WORKFLOWS, *DECODE_CHECKS))
+    parser.add_argument('workflow', nargs='?', default='all', choices=('all', 'decode', *WORKFLOWS, *DECODE_CHECKS, *SAMPLING_ALIASES))
     selection = parser.parse_args().workflow
-    traces = WORKFLOWS | DECODE_CHECKS
-    chosen = traces if selection == 'all' else DECODE_CHECKS if selection == 'decode' else {selection: traces[selection]}
+    if selection in SAMPLING_ALIASES:
+        chosen = SAMPLING_CHECK
+    else:
+        traces = WORKFLOWS | DECODE_CHECKS | SAMPLING_CHECK
+        chosen = traces if selection == 'all' else DECODE_CHECKS if selection == 'decode' else {selection: traces[selection]}
     print(json.dumps({'python': platform.python_version(), 'system': platform.system(), 'machine': platform.machine(),
                       'workflows': {label: trace_check() for label, trace_check in chosen.items()}}))

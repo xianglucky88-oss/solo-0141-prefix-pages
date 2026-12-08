@@ -7,6 +7,7 @@ from .keys import root_key
 from .metrics import CacheStats
 from .registry import ModelRegistry
 from .reservation import reserve
+from .sampling import SamplingConfig, SamplingResult, reference_sample
 from .tokens import validate_tokens
 
 
@@ -48,6 +49,29 @@ class PrefixEngine:
         with self._lock:
             _, model, tokens = self._request(scope, tokens)
         return evaluate(model, tokens)
+
+    def sample(self, scope, tokens, *, config: SamplingConfig | None = None,
+                uniform: float | None = None) -> SamplingResult:
+        """Sample the complete last-position vocabulary with replayable rules.
+
+        ``tokens`` is the complete visible context for this step (prompt plus
+        any already published generated tokens); its occurrence counts drive the
+        per-occurrence penalty.  Partitioned workers use
+        :class:`prefixpages.SamplingCoordinator` with the same numerical
+        contract.
+        """
+        result = self.run(scope, tokens)
+        sampling_config = config or SamplingConfig()
+        return reference_sample(
+            result.logits,
+            prompt=tokens,
+            temperature=sampling_config.temperature,
+            top_p=sampling_config.top_p,
+            frequency_penalty=sampling_config.frequency_penalty,
+            presence_penalty=sampling_config.presence_penalty,
+            seed=sampling_config.seed,
+            uniform=uniform,
+        )
 
     def stats(self):
         with self._lock:
