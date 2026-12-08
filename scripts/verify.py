@@ -169,16 +169,125 @@ def pinned_fallback():
     return {'cold_calls': sum(event.span.cold_calls for event in events)}
 
 
+def command_search():
+    from itertools import product
+    from prefixpages import CommandSearch, command_probability, search_commands
+
+    engine, scope = setup()
+    prompt = (0, 1, 2)
+
+    def legal(tokens, required, forbidden, end):
+        return (tokens[-1] == end
+                and all(any(tokens[i:i + len(p)] == p for i in range(len(tokens) - len(p) + 1)) for p in required)
+                and not any(any(tokens[i:i + len(p)] == p for i in range(len(tokens) - len(p) + 1)) for p in forbidden))
+
+    def expected(required, forbidden, end, length, limit):
+        found = [(command_probability(engine, scope, prompt, t), t)
+                 for n in range(1, length + 1) for t in product(range(6), repeat=n)
+                 if legal(t, required, forbidden, end)]
+        found.sort(key=lambda item: (-item[0], item[1]))
+        return found[:limit], len(found)
+
+    configurations = (
+        (((0, 1),), (), 5, 3),
+        (((1, 2),), ((0, 0),), 5, 4),
+        ((), ((0,),), 4, 3),
+        (((0,), (0, 1)), (), 3, 4),
+    )
+    traces = []
+    for required, forbidden, end, length in configurations:
+        limit, exhausted = 6, False
+        wanted, total = expected(required, forbidden, end, length, limit)
+        whole = search_commands(engine, scope, prompt, required=required, forbidden=forbidden,
+                                end=end, max_length=length, limit=limit)
+        assert [(r.tokens, r.rank) for r in whole.results] == [(t, i) for i, (_, t) in enumerate(wanted, 1)]
+        assert all(abs(r.probability - p) <= 1e-10 for r, (p, _) in zip(whole.results, wanted))
+        assert whole.exhausted == (total <= limit)
+        sliced = CommandSearch(engine, scope, prompt, required=required, forbidden=forbidden,
+                               end=end, max_length=length, limit=limit)
+        published, seen = [], ()
+        while not sliced.done:
+            page = sliced.advance(2)
+            published.extend(page.published)
+            assert page.results[:len(seen)] == seen and len(published) == len(page.results)
+            seen = page.results
+        assert [(r.tokens, r.probability, r.rank) for r in published] == \
+               [(r.tokens, r.probability, r.rank) for r in whole.results]
+        traces.append({'results': len(whole.results), 'exhausted': whole.exhausted})
+    return {'configurations': traces, 'incremental_matches_whole': True}
+
+
+def command_delivery():
+    from dataclasses import replace
+    from prefixpages import CommandSearch, CommandResult
+
+    # A deterministic target where the strongest first word (3) leads straight
+    # to the legal command (3, 1), which outranks every competing first word
+    # and every other continuation of 3.  Rank 1 must therefore arrive within
+    # two prefix evaluations, even with the only cached page pinned.
+    base = small_model()
+    embeddings = (
+        (1.4916067795588077, 0.9671479570429176, 1.6807742622627866),
+        (1.7698011351082013, 1.9595942989597228, 1.989299986661668),
+        (-1.683979086865541, -0.9375093824875786, 2.7734268679932548),
+        (0.1958982125476968, 2.103601967002491, -2.1471761413874226),
+        (0.17627619112865495, -0.8137086695206788, -0.7249565630562783),
+        (0.49576475171240314, -2.347543241644391, -1.0330807981446073),
+    )
+    query = (
+        (-0.38207053595555873, 1.4653814872342077, 1.4629018065165669),
+        (-1.361583150567847, 2.088587965724818, -1.3449303264043873),
+        (0.7698100818644666, -1.2932030697989212, -1.4929005511898614),
+    )
+    key = (
+        (1.8856189788971283, -0.8621744700195284, -1.0380753231010709),
+        (1.429684435303701, 2.0896310617472076, -0.742779329012294),
+        (1.9459119558003342, 0.5568938754832425, 1.4113219090023692),
+    )
+    value = (
+        (-0.3808819418648286, 1.7639040043519962, 1.262567764427633),
+        (1.9662572492687818, 2.474966710305914, -0.504844408584529),
+        (-0.3552402611104634, -1.2361757714810175, -2.01719236183727),
+    )
+    from prefixpages.softmax import weights
+
+    engine, target = PrefixEngine(2, 8), Scope('delivery')
+    engine.register(target, replace(base, embeddings=embeddings, query=query, key=key, value=value))
+    prompt = (0,)
+    distribution = weights(engine.cold(target, prompt))
+    lead = max(range(6), key=lambda token: (distribution[token], -token))
+    continuation = weights(engine.cold(target, (*prompt, lead)))
+    end = max(range(6), key=lambda token: (continuation[token], -token))
+    score = distribution[lead] * continuation[end]
+    assert lead == 3 and end == 1
+    assert all(distribution[token] < score for token in range(6) if token != lead)
+    assert all(distribution[lead] * continuation[token] < score for token in range(6) if token != end)
+    with engine.reserve(target, (2, 3)):
+        search = CommandSearch(engine, target, prompt, required=(), forbidden=(),
+                               end=end, max_length=4, limit=3)
+        pinned = search.advance(2)
+        assert len(pinned) >= 1, 'rank 1 must be delivered within two evaluations'
+        assert pinned[0].tokens == (lead, end) and pinned[0].rank == 1
+        assert abs(pinned[0].probability - score) <= 1e-10
+    free = CommandSearch(engine, target, prompt, required=(), forbidden=(), end=end, max_length=4, limit=3)
+    hot = free.advance(2)
+    assert pinned.published == hot.published
+    return {'first_result': list(pinned[0].tokens), 'first_probability': pinned[0].probability,
+            'pinned_matches_hot': True}
+
+
 WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
 DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
                  'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
+COMMAND_CHECKS = {'commands': command_search, 'delivery': command_delivery}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Inspect prefix cache and speculative token traces')
-    parser.add_argument('workflow', nargs='?', default='all', choices=('all', 'decode', *WORKFLOWS, *DECODE_CHECKS))
+    parser.add_argument('workflow', nargs='?', default='all',
+                        choices=('all', 'decode', 'commands', *WORKFLOWS, *DECODE_CHECKS, *COMMAND_CHECKS))
     selection = parser.parse_args().workflow
-    traces = WORKFLOWS | DECODE_CHECKS
-    chosen = traces if selection == 'all' else DECODE_CHECKS if selection == 'decode' else {selection: traces[selection]}
+    traces = WORKFLOWS | DECODE_CHECKS | COMMAND_CHECKS
+    chosen = traces if selection == 'all' else DECODE_CHECKS if selection == 'decode' else COMMAND_CHECKS if selection == 'commands' else {selection: traces[selection]}
     print(json.dumps({'python': platform.python_version(), 'system': platform.system(), 'machine': platform.machine(),
                       'workflows': {label: trace_check() for label, trace_check in chosen.items()}}))

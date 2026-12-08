@@ -66,3 +66,21 @@ status = scheduler.collect("request-1")
 ```
 
 目标模型以一次前缀轨迹核对草稿跨度。首个分歧位置以目标 token 纠正，从该位置停止验证后缀。每次 `tick` 在就绪队列间轮转，预算按发出的目标位置扣除。暂停保留已生成上下文，取消后可回收会话。页全部被租约固定时可冷算。
+
+### 短语受限命令搜索
+
+```python
+from prefixpages import PrefixEngine, Scope, CommandSearch
+from prefixpages.fixtures import small_model
+
+engine = PrefixEngine(block_size=2, capacity_pages=8)
+scope = Scope('reference')
+engine.register(scope, small_model())
+search = CommandSearch(engine, scope, (0, 1, 2), required=((0, 1),), forbidden=((1, 1),),
+                       end=5, max_length=4, limit=3)
+while not search.done:
+    for result in search.advance(2):
+        print(result.rank, result.tokens, result.probability)
+```
+
+命令以为 `end` 词元结尾、不超过 `max_length`、包含全部必含短语且不含禁用短语。分数为目标模型在提示加命令各真实前缀上的原条件概率乘积，排列按概率降序、同分按词元序列字典序。`advance(n)` 只消耗至多 `n` 次前缀求值，分次结果与一次完成一致，已公布名次与分数不改写；合法命令不足 K 个时返回全部并置 `exhausted`。`search_commands` 是一次调用完成的形式。

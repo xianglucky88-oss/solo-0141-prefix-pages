@@ -73,6 +73,13 @@
         "prefixpages/session.py",
         "prefixpages/scheduling.py"
       ]
+    },
+    {
+      "id": "commands",
+      "responsibility": "短语受限的全局最高概率命令搜索与分次交付",
+      "paths": [
+        "prefixpages/commands.py"
+      ]
     }
   ],
   "workflows": [
@@ -250,6 +257,41 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "commands",
+      "name": "短语受限命令搜索",
+      "entry": "search_commands",
+      "module_ids": [
+        "commands",
+        "attention",
+        "runtime"
+      ],
+      "steps": [
+        "提交必含、禁用短语、结束词元与长度上限",
+        "枚举对照校验排序、分数、穷尽标记与分次一致性"
+      ],
+      "success": "全局概率最高的前 K 个合法命令，同分按词元序列字典序",
+      "failure": "合法命令不足 K 个时返回全部并标明已穷尽",
+      "verification": "python3 -B -m scripts.verify commands"
+    },
+    {
+      "id": "delivery",
+      "name": "两次前缀求值内交付首条",
+      "entry": "CommandSearch.advance",
+      "module_ids": [
+        "commands",
+        "memory",
+        "engine",
+        "runtime"
+      ],
+      "steps": [
+        "固定唯一页后按额度推进",
+        "首词直取结束时的名次一跳交付"
+      ],
+      "success": "首条结果在两次求值内交付且与热路径一致",
+      "failure": "额度为零时不消耗求值也不改写已公布结果",
+      "verification": "python3 -B -m scripts.verify delivery"
     }
   ],
   "complexity": {
@@ -263,7 +305,9 @@
       "首处不一致纠错",
       "受限预算下轮转",
       "暂停、终止及会话回收",
-      "全部页锁定时的冷轨迹"
+      "全部页锁定时的冷轨迹",
+      "短语受限命令搜索",
+      "两次前缀求值内交付首条"
     ]
   }
 }
