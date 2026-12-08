@@ -1,7 +1,11 @@
 import argparse
 import json
+import os
 import platform
+import sys
 from unittest import TestCase
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dataclasses import asdict
 from prefixpages import CapacityError, PrefixEngine, Scope
@@ -169,7 +173,133 @@ def pinned_fallback():
     return {'cold_calls': sum(event.span.cold_calls for event in events)}
 
 
-WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
+def _max_abs_diff(left, right):
+    return max(abs(a - b) for a, b in zip(left, right, strict=True))
+
+
+def _argmax(values):
+    return max(range(len(values)), key=values.__getitem__)
+
+
+def window():
+    """Absolute-position sliding window reuse, isolation and bounded pages."""
+    engine, scope = setup(8)
+    width = 4
+    prompt = (0, 1, 2, 3, 4, 5)
+    twin = (5, 0, 2, 3, 4, 5)  # earlier divergence; window positions 2..5 identical
+
+    first = engine.run_window(scope, prompt, width)
+    first_ref = engine.cold_window(scope, prompt, width)
+    assert _max_abs_diff(first.logits, first_ref) <= 1e-10
+    assert _argmax(first.logits) == _argmax(first_ref)
+    assert first.stats.reused_tokens == 0 and first.stats.projected_tokens == 4
+
+    shared = engine.run_window(scope, twin, width)
+    shared_ref = engine.cold_window(scope, twin, width)
+    assert _max_abs_diff(shared.logits, shared_ref) <= 1e-10
+    assert _argmax(shared.logits) == _argmax(shared_ref)
+    assert shared.logits == first.logits  # same tokens at same absolute positions
+    assert shared.stats.reused_tokens == 4
+    assert shared.stats.projected_tokens == 0  # hits do not add public projections
+    again = engine.run(scope, twin, window=width)
+    assert again.stats.reused_tokens == 4 and again.stats.projected_tokens == 0
+    assert again.logits == shared.logits
+
+    # Scope / adapter isolation: foreign namespaces never score the base hits.
+    foreign_name = Scope('window-other')
+    engine.register(foreign_name, small_model())
+    foreign = engine.run_window(foreign_name, twin, width)
+    assert foreign.stats.reused_tokens == 0
+    assert foreign.logits == engine.cold_window(foreign_name, twin, width)
+    tuned = Scope('reference', 'window-variant')
+    engine.register(tuned, small_model(0.5))
+    adapted = engine.run_window(tuned, twin, width)
+    assert adapted.stats.reused_tokens == 0
+    assert adapted.logits == engine.cold_window(tuned, twin, width)
+    assert adapted.logits != shared.logits
+    assert engine.run_window(scope, twin, width).stats.reused_tokens == 4
+
+    # Two-page residency budget with a window crossing absolute pages.
+    bounded = PrefixEngine(block_size=2, capacity_pages=2)
+    bounded_scope = Scope('window-bounded')
+    bounded.register(bounded_scope, small_model())
+    capped = bounded.run_window(bounded_scope, prompt, width)
+    capped_ref = bounded.cold_window(bounded_scope, prompt, width)
+    assert _max_abs_diff(capped.logits, capped_ref) <= 1e-10
+    assert _argmax(capped.logits) == _argmax(capped_ref)
+    assert bounded.stats().resident_pages == 2
+    capped_twin = bounded.run_window(bounded_scope, twin, width)
+    assert capped_twin.stats.reused_tokens == 4 and capped_twin.stats.projected_tokens == 0
+    assert capped_twin.logits == bounded.cold_window(bounded_scope, twin, width)
+    # A wider window touching three absolute blocks still succeeds on two pages.
+    wide = bounded.run_window(bounded_scope, prompt, 5)
+    wide_ref = bounded.cold_window(bounded_scope, prompt, 5)
+    assert _max_abs_diff(wide.logits, wide_ref) <= 1e-10
+    assert _argmax(wide.logits) == _argmax(wide_ref)
+    assert bounded.stats().resident_pages <= 2
+
+    # Single prompt followed by word-by-word appends stays cold-consistent.
+    append_engine = PrefixEngine(block_size=2, capacity_pages=8)
+    append_scope = Scope('window-append')
+    append_engine.register(append_scope, small_model())
+    sequence = (0, 1, 2)
+    append_trace = []
+    assert append_engine.run_window(append_scope, sequence, 3).logits == \
+        append_engine.cold_window(append_scope, sequence, 3)
+    for token in (3, 4, 5, 0, 1, 2):
+        sequence = (*sequence, token)
+        result = append_engine.run_window(append_scope, sequence, 3)
+        reference = append_engine.cold_window(append_scope, sequence, 3)
+        assert _max_abs_diff(result.logits, reference) <= 1e-10
+        assert _argmax(result.logits) == _argmax(reference)
+        append_trace.append({'length': len(sequence), 'reused': result.stats.reused_tokens,
+                             'projected': result.stats.projected_tokens})
+
+    # Request order swap, reversal and interleaving never move per-request results.
+    order_requests = ((0, 1, 2, 3, 4, 5), (5, 0, 2, 3, 4, 5), (1, 1, 2, 3, 0, 5),
+                       (4, 5, 2, 3, 4, 1), (2, 3, 4, 5, 0, 1))
+    order_a = PrefixEngine(block_size=2, capacity_pages=16)
+    order_b = PrefixEngine(block_size=2, capacity_pages=16)
+    order_a.register(Scope('window-order'), small_model())
+    order_b.register(Scope('window-order'), small_model())
+    references = {q: order_a.cold_window(Scope('window-order'), q, width) for q in order_requests}
+    forward = {q: order_a.run_window(Scope('window-order'), q, width).logits for q in order_requests}
+    reverse = {q: order_b.run_window(Scope('window-order'), q, width).logits
+               for q in reversed(order_requests)}
+    for request in order_requests:
+        assert forward[request] == references[request]
+        assert reverse[request] == references[request]
+        assert forward[request] == reverse[request]
+    interleaved_engine = PrefixEngine(block_size=2, capacity_pages=16)
+    interleaved_engine.register(Scope('window-order'), small_model())
+    for round_index in range(3):
+        for request in order_requests:
+            result = interleaved_engine.run_window(Scope('window-order'), request, width)
+            assert result.logits == references[request]
+
+    with TestCase().assertRaises(ValueError):
+        engine.run_window(scope, prompt, 0)
+    with TestCase().assertRaises(ValueError):
+        engine.run_window(scope, (), width)
+    with TestCase().assertRaises(ValueError):
+        engine.run_window(scope, (0, 1, 999), width)
+
+    # The original full-context path remains available and unchanged.
+    full_first = engine.run(scope, (0, 1, 2, 3, 4))
+    assert full_first.logits == engine.cold(scope, (0, 1, 2, 3, 4))
+    full_hot = engine.run(scope, (0, 1, 2, 3, 4))
+    assert full_hot.stats.reused_tokens == 4 and full_hot.stats.projected_tokens == 1
+
+    return {'canonical_hits': shared.stats.reused_tokens,
+            'canonical_projected': shared.stats.projected_tokens,
+            'max_abs_error': _max_abs_diff(shared.logits, shared_ref),
+            'cap2_resident_pages': bounded.stats().resident_pages,
+            'append_trace': append_trace,
+            'order_invariant': True}
+
+
+WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail,
+             'window': window}
 DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
                  'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
 

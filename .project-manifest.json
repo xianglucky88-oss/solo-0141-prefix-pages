@@ -65,6 +65,15 @@
       ]
     },
     {
+      "id": "window",
+      "responsibility": "绝对位置滑动窗口、窗口冷参考与跨请求位置级 KV 复用",
+      "paths": [
+        "prefixpages/window.py",
+        "prefixpages/window_cache.py",
+        "prefixpages/sliding.py"
+      ]
+    },
+    {
       "id": "decode",
       "responsibility": "目标验证轨迹、草稿纠错与受限会话调度",
       "paths": [
@@ -250,6 +259,25 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "window",
+      "name": "绝对位置滑动窗口复用",
+      "entry": "PrefixEngine.run_window",
+      "module_ids": [
+        "window",
+        "memory",
+        "engine",
+        "runtime"
+      ],
+      "steps": [
+        "通过 PrefixEngine.run_window 提交带窗口宽度的输入",
+        "相同模型与适配作用域内按绝对位置共享驻留键值并计为命中",
+        "切换作用域隔离命中，两页预算跨页与逐词追加均与窗口冷参考一致"
+      ],
+      "success": "窗口结果与冷参考词表分数误差不超过 1e-10 且唯一最高分词元一致",
+      "failure": "跨作用域命中或预算超页时结果偏离按请求及绝对位置对齐的参考",
+      "verification": "python3 -B -m scripts.verify window"
     }
   ],
   "complexity": {
@@ -263,7 +291,8 @@
       "首处不一致纠错",
       "受限预算下轮转",
       "暂停、终止及会话回收",
-      "全部页锁定时的冷轨迹"
+      "全部页锁定时的冷轨迹",
+      "绝对位置不变的滑动窗口复用"
     ]
   }
 }

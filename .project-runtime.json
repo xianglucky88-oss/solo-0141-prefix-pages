@@ -47,6 +47,10 @@
     {
       "workflow_id": "pinned",
       "command": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "workflow_id": "window",
+      "command": "python3 -B -m scripts.verify window"
     }
   ]
 }

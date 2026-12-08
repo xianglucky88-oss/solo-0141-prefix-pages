@@ -35,6 +35,32 @@ print(result.stats)
 assert result.logits == engine.cold(scope, request)
 ```
 
+### 绝对位置滑动窗口
+
+除完整前缀模式外，引擎提供绝对位置不变的滑动窗口推理：每次只对当前词元及最近 `window` 个绝对位置（含当前位置）做因果注意力。位置编码始终使用请求中的绝对索引，因此同一模型与适配作用域内，不同请求只要在相同绝对位置携带相同词元且对应 KV 页仍驻留，就按位置计为命中（`stats.reused_tokens`），且这些位置不再投影（`stats.projected_tokens` 不增加）。窗口页与前缀页共用受 `capacity_pages` 约束的分页竞技场与 LRU；切换 `Scope`（模型名/适配名或权重身份）后旧作用域的键值不会成为新作用域的命中。窗口跨页、工作集超过驻留预算时，未驻留位置按请求即时投影，结果仍与窗口冷参考逐分量一致。
+
+```python
+from prefixpages import PrefixEngine, Scope
+from prefixpages.fixtures import small_model
+
+engine = PrefixEngine(block_size=2, capacity_pages=8)
+scope = Scope('reference')
+engine.register(scope, small_model())
+
+prompt = (0, 1, 2, 3, 4, 5)
+first = engine.run_window(scope, prompt, window=4)
+assert first.logits == engine.cold_window(scope, prompt, window=4)
+
+# 早先分歧 (位置 0,1) 不影响窗口内 (位置 2..5) 的绝对位置复用
+twin = (5, 0, 2, 3, 4, 5)
+shared = engine.run_window(scope, twin, window=4)
+assert shared.stats.reused_tokens == 4
+assert shared.stats.projected_tokens == 0
+assert shared.logits == engine.cold_window(scope, twin, window=4)
+```
+
+`window` 也可以作为关键字传给 `engine.run(scope, tokens, window=4)` 或 `engine.cold(...)`；构造引擎时传入 `window_size`（或 `window`）可设置默认窗口宽度。`python3 -B -m scripts.verify window` 运行覆盖复用、作用域隔离、两页预算跨页、逐词追加与顺序/交错不变性的工作流。
+
 ## 工作流
 
 | 入口 | 结果 | 边界 |
