@@ -39,6 +39,7 @@
 | `evict` | `PrefixEngine.run` | 淘汰后块数在预算内且冷前缀可重算 | 占用全额度时返回可重试错误并释放临时租约 |
 | `lease` | `PrefixEngine.reserve` | 热路径持有的键值页在其他请求分配时保持有效 | 关闭租约后拒绝访问并释放引用 |
 | `tail` | `PrefixEngine.run` | 尾部只参与当前请求且长短请求均保留结果 | 非法 token 和空输入在计算前拒绝 |
+| `split` | `SplitDeployment.run` / `ComputeFleet` | 投影按输出行分端持有；长短提示与逐词推理的词表分数和完整部署逐项误差 ≤ 1e−9；迁移分片后同提示热查询的新增投影词元数与迁移前一致；离线端使依赖部署报告暂不可用，其他设备部署照常交付 | 设备仅持有自己的分片行；离线请求明确报错；分片覆盖不全或端点多于行数在装载期拒绝 |
 
 每个工作流由 `.project-runtime.json` 中的命令以实际公开接口执行，并输出结构化观察值。`compileall` 检查字节码构建。独立测试套件暂缓。
 
@@ -49,3 +50,13 @@
 - `DecodeScheduler.tick` 执行受限预算下轮转。下个 tick 从待服务请求继续。边界为总发出 token 不超预算。
 - `DecodeScheduler.collect` 执行暂停、终止及会话回收。终止原因与已发 token 均可取得。边界为活动请求不可提前收取。
 - `PrefixEngine.greedy_trace` 执行全部页锁定时的冷轨迹。冷路径与独立目标贪心结果一致。边界为无法分配新页不破坏既有租约。
+
+## 投影权重分端部署
+
+- 分端对象为模型的全部投影矩阵：`embeddings`（词表输出投影，且与输入嵌入共用行）以及 `query`/`key`/`value`。切分单位是输出行：词表行按词表维分组，注意力通道行按宽度维分组；分组默认连续均衡，也可显式给出且必须恰好覆盖所有行一次。
+- `ProjectionShard` 只含分配给该端的行元组（与原模型行是同一对象）；`ComputeEndpoint` 装载时只接收自己的分片，服务时只执行这些行的点积并返回带规范行号的部分结果。编排端不保留完整投影矩阵，只维护行号到端点的不可变 `ShardRouting`，把部分向量按行号散射拼回后复用 `attention`/`softmax` 与同一套 KV 页管道。
+- 缓存页仍由编排端的有界页竞技场持有，页键、分块、LRU、引用计数与租约语义与 `PrefixEngine` 完全一致；分片计算只替换页构造与尾扩展中的投影来源。模型内容身份取完整模型哈希，迁移只改变分片放置，不改变身份与已发布页，因此迁移前后同一提示的 `reused_tokens`/`projected_tokens` 不变。
+- `ComputeFleet` 管理设备与部署；端点离线后，路由包含该端的任何部署在 `run`/`cold`/`generate`/`greedy_trace`/`reserve` 入口抛出 `DeploymentUnavailable`（携带部署名与离线端 id，消息明确 temporarily unavailable / 暂不可用）；路由在其他在线设备上的部署不受影响。设备恢复或分片迁到空闲端后请求恢复。
+- `SplitDeployment.generate` 在每个生成位置记录完整词表分数；`SplitPrefixEngine` 适配 `DecodeScheduler` 所需的 `check_request` 与 `greedy_trace`，使草稿验证、纠错与轮转调度可直接运行在分端部署上。
+- 数值契约：分片行点积与完整部署逐行使用同一 `linear.project`/`math.fsum`，拼回向量逐分量相同；验证要求每个成功请求在每个生成位置的逐项绝对误差不超过 1e−9（内置夹具上观测为 0.0）。
+- 有界检查入口：`python3 -B -m scripts.verify split`（亦包含在默认 `all` 中）与 `python3 -B -m scripts.verify_split`。

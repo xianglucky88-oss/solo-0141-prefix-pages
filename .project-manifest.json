@@ -73,6 +73,20 @@
         "prefixpages/session.py",
         "prefixpages/scheduling.py"
       ]
+    },
+    {
+      "id": "split",
+      "responsibility": "投影权重按输出行分端持有、分片路由与部分投影拼回、分片迁移、端点离线可用性与分端解码",
+      "paths": [
+        "prefixpages/split_errors.py",
+        "prefixpages/shard.py",
+        "prefixpages/split.py",
+        "prefixpages/cluster.py",
+        "prefixpages/split_deployment.py",
+        "prefixpages/distributed.py",
+        "prefixpages/sharded.py",
+        "scripts/verify_split.py"
+      ]
     }
   ],
   "workflows": [
@@ -250,6 +264,27 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "split",
+      "name": "投影权重分端部署与迁移可用性",
+      "entry": "SplitDeployment.run / ComputeFleet.migrate",
+      "module_ids": [
+        "split",
+        "attention",
+        "memory",
+        "runtime",
+        "decode"
+      ],
+      "steps": [
+        "将模型投影按输出行切分到多个 ComputeEndpoint，设备只装载自己的 ProjectionShard",
+        "对长短提示与逐词生成调用 SplitDeployment，逐位置比较完整部署词表分数（≤1e-9）",
+        "热门前缀缓存后迁移某端分片，用同一提示查询并比较迁移前后 projected_tokens",
+        "令一个计算端离线，确认依赖部署报告 DeploymentUnavailable，其他设备部署仍交付"
+      ],
+      "success": "分端结果每个生成位置逐项绝对误差不超过 1e−9；迁移后新增投影词元数与迁移前热请求一致；离线时依赖部署明确暂不可用且其他部署成功",
+      "failure": "端点离线或缺片时在计算前抛出 DeploymentUnavailable；分片覆盖不全或端点多于行数时装载期拒绝",
+      "verification": "python3 -B -m scripts.verify split"
     }
   ],
   "complexity": {
@@ -263,7 +298,8 @@
       "首处不一致纠错",
       "受限预算下轮转",
       "暂停、终止及会话回收",
-      "全部页锁定时的冷轨迹"
+      "全部页锁定时的冷轨迹",
+      "投影权重分端部署、分片迁移与离线可用性"
     ]
   }
 }
