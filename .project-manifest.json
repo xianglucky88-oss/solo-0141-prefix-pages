@@ -66,9 +66,10 @@
     },
     {
       "id": "decode",
-      "responsibility": "目标验证轨迹、草稿纠错与受限会话调度",
+      "responsibility": "目标验证轨迹、草稿纠错、温度采样、精确分布核验与受限会话调度",
       "paths": [
         "prefixpages/trace.py",
+        "prefixpages/sampling.py",
         "prefixpages/decode_step.py",
         "prefixpages/session.py",
         "prefixpages/scheduling.py"
@@ -250,6 +251,38 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "sampling",
+      "name": "目标温度采样的精确联合分布",
+      "entry": "prefixpages.sampling.block_outcome_law / DecodeScheduler.submit(temperature, seed)",
+      "module_ids": [
+        "decode",
+        "attention"
+      ],
+      "steps": [
+        "以目标温度分布与任意草稿分布执行接受/残差纠正核验",
+        "枚举全部合法序列与停止位置概率，与独立自回归参考逐序列比较"
+      ],
+      "success": "合法序列概率与独立参考绝对误差不超过 1e-10，零草稿概率分支正确",
+      "failure": "分歧草稿尾段不得发布，发布产物必须是合法后续",
+      "verification": "python3 -B -m scripts.verify sampling"
+    },
+    {
+      "id": "replay",
+      "name": "种子采样的逐词重放与预算/生命周期",
+      "entry": "DecodeScheduler.tick / collect",
+      "module_ids": [
+        "decode",
+        "runtime"
+      ],
+      "steps": [
+        "同一种子与配置下重放交错、暂停恢复和变化预算脚本",
+        "核验每 tick 发布量不超预算、EOS 仅交付一次并终止"
+      ],
+      "success": "两次运行事件日志与终态逐词一致，跨预算/交错调度 token 流不变",
+      "failure": "超预算发布、EOS 重复交付或活动请求被收取",
+      "verification": "python3 -B -m scripts.verify replay"
     }
   ],
   "complexity": {
@@ -263,7 +296,9 @@
       "首处不一致纠错",
       "受限预算下轮转",
       "暂停、终止及会话回收",
-      "全部页锁定时的冷轨迹"
+      "全部页锁定时的冷轨迹",
+      "目标温度精确投机采样与残差纠正",
+      "按绝对生成步索引的种子逐词重放"
     ]
   }
 }

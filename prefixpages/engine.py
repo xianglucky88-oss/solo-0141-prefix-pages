@@ -79,3 +79,23 @@ class PrefixEngine:
             return greedy_trace(model, tokens, suffix, (), 0, True)
         with lease:
             return greedy_trace(model, tokens, suffix, lease.pages, reused, False)
+
+    def logits_trace(self, scope, prompt, suffix=()):
+        """Full logits at each teacher-forced position, using the same cache path as ``greedy_trace``."""
+        from .eviction import CapacityError
+        from .trace import logits_trace
+
+        suffix = tuple(suffix)
+        with self._lock:
+            root, model, tokens = self._request(scope, prompt)
+            if suffix:
+                validate_tokens(suffix, len(model.embeddings))
+            blocks, _ = chunk_tokens(tokens, self._block_size)
+            try:
+                lease, reused = reserve(self._arena, self._lock, model, root, blocks, self._block_size)
+            except CapacityError:
+                lease = None
+        if lease is None:
+            return logits_trace(model, tokens, suffix, (), 0, True)
+        with lease:
+            return logits_trace(model, tokens, suffix, lease.pages, reused, False)

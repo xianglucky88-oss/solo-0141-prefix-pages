@@ -23,10 +23,17 @@ class DecodeSession:
     state: str = 'ready'
     stopped_by: str | None = None
     tokens: list[int] = field(default_factory=list)
+    temperature: float | None = None
+    seed: int | None = None
+    draft_temperature: float | None = None
 
     @property
     def remaining(self):
         return self.quota - len(self.tokens)
+
+    @property
+    def sampled(self):
+        return self.temperature is not None
 
     def append(self, tokens):
         self.tokens.extend(tokens)

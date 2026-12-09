@@ -49,3 +49,7 @@
 - `DecodeScheduler.tick` 执行受限预算下轮转。下个 tick 从待服务请求继续。边界为总发出 token 不超预算。
 - `DecodeScheduler.collect` 执行暂停、终止及会话回收。终止原因与已发 token 均可取得。边界为活动请求不可提前收取。
 - `PrefixEngine.greedy_trace` 执行全部页锁定时的冷轨迹。冷路径与独立目标贪心结果一致。边界为无法分配新页不破坏既有租约。
+- `DecodeScheduler.submit(..., temperature, seed)` 执行目标温度采样的投机核验。`p=softmax(target_logits/temperature)`，内核按 `min(1,p(d)/q(d))` 接受、按 `max(0,p-q)` 归一化残差纠正；贪心多词草稿取 `q=δ_d`。输出序列与停止位置的联合分布必须等同从已生成前缀按 `p` 逐步采样；`scripts.verify sampling` 以独立枚举参考核验合法序列概率绝对误差不超过 `1e-10`（实测约 `3e-16`），并覆盖草稿分布不同、草稿对目标词元零概率、变宽分批。
+- 一次核验可交付多个获承认词元；分歧时公开产物仅含合法后续（接受前缀加一个纠正词元），失效草稿尾段不得发布。`draft_temperature` 存在时草稿按自身温度分布采样并使用完整 `q`。
+- 采样随机数由 `(请求种子, 绝对生成步, 通道)` 确定性派生；给定种子与解码配置，请求交错、暂停恢复和每次发布预算变化下事件日志与终态逐词可重放，跨预算/交错调度的单请求 token 流不变（`scripts.verify replay`）。每次发布 token 数不超过当次预算；EOS 只交付一次、位于序列末尾并终止请求；取消保留已发布前缀。
+- 省略 `temperature`（或传 `temperature=0`）时原贪心路径与既有十个工作流完全不变；`sample_request` 与 `SamplingConfig` 提供一次性/配置对象入口。
