@@ -73,6 +73,21 @@
         "prefixpages/session.py",
         "prefixpages/scheduling.py"
       ]
+    },
+    {
+      "id": "continuous-adapter",
+      "responsibility": "固定键连续虚拟槽的离线校准、最小总欧氏范数求解、制品与基座身份校验，以及前缀缓存/跨页追加适配",
+      "paths": [
+        "prefixpages/continuous.py",
+        "prefixpages/calibration.py",
+        "prefixpages/adapter.py",
+        "prefixpages/prompt_adapter.py",
+        "prefixpages/soft_prompt.py",
+        "scripts/verify_adapter.py",
+        "scripts/calibrate.py",
+        "scripts/calibrate_adapter.py",
+        "scripts/deploy_adapter.py"
+      ]
     }
   ],
   "workflows": [
@@ -250,6 +265,19 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "continuous-adapter",
+      "name": "连续提示槽校准与部署",
+      "entry": "prefixpages.continuous.calibrate / PrefixEngine.register_adapter",
+      "steps": [
+        "提交固定键虚拟槽和末位词元对条件",
+        "求解全部约束下最小总欧氏范数槽值并写入制品",
+        "用精确权重身份加载制品并经 PrefixEngine 前缀缓存执行普通提示"
+      ],
+      "success": "条件全部成立、范数/分数误差不超过 1e-8、参考与缓存 argmax 一致",
+      "failure": "超预算或无解时报告不可发布；同名同形但权重不同的基座被拒收",
+      "verification": "python3 -B -m scripts.verify adapter"
     }
   ],
   "complexity": {
@@ -263,7 +291,8 @@
       "首处不一致纠错",
       "受限预算下轮转",
       "暂停、终止及会话回收",
-      "全部页锁定时的冷轨迹"
+      "全部页锁定时的冷轨迹",
+      "固定键连续虚拟槽校准与最小范数发布"
     ]
   }
 }

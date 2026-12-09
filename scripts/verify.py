@@ -92,6 +92,29 @@ def tail():
     return {'short_transient_tokens': 1, 'long_transient_tokens': 0, 'short_result_stable': True}
 
 
+def adapter():
+    from scripts.verify_adapter import calibration_workflow, deployment_and_cache_workflow
+
+    result = calibration_workflow()
+    deployment = deployment_and_cache_workflow(result)
+    return {
+        'publishable': result.publishable,
+        'status': result.status,
+        'norm': result.norm,
+        'conditions': [
+            {'kind': item['kind'], 'slack': item['slack']}
+            for item in result.condition_observations
+        ],
+        'cache_max_abs_error': deployment['cache_max_abs_error'],
+        'base_rejection': deployment['base_rejection'],
+        'checks': [
+            'calibration_constraints', 'minimum_norm', 'artifact_roundtrip',
+            'base_identity', 'attention_reference', 'prefix_reuse',
+            'cross_page_append', 'interleaving', 'argmax_consistency',
+        ],
+    }
+
+
 def decode_fixture(capacity=8):
     from dataclasses import replace
     from prefixpages import DecodeScheduler
@@ -169,7 +192,8 @@ def pinned_fallback():
     return {'cold_calls': sum(event.span.cold_calls for event in events)}
 
 
-WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
+WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail,
+             'adapter': adapter}
 DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
                  'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
 
