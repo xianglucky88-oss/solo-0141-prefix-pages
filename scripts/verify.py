@@ -1,6 +1,7 @@
 import argparse
 import json
 import platform
+import random
 from unittest import TestCase
 
 from dataclasses import asdict
@@ -169,16 +170,169 @@ def pinned_fallback():
     return {'cold_calls': sum(event.span.cold_calls for event in events)}
 
 
+def claim():
+    engine, target, _, scheduler = decode_fixture()
+    mapping = {0: b'{"id": 3, "ok": null}]', 1: b'',
+               2: b'[{"id": 1, "ok": true}, {"id": 2, "ok": false}, ',
+               3: b'', 4: b'', 5: b''}
+    with TestCase().assertRaises(ValueError):
+        scheduler.submit('bad', target, (4, 5), max_new_tokens=2, max_record_bytes=8)
+    with TestCase().assertRaises(ValueError):
+        scheduler.submit('bad', target, (4, 5), max_new_tokens=2, token_bytes={0: b'['})
+    scheduler.submit('plain', target, (2, 3), max_new_tokens=1)
+    with TestCase().assertRaises(ValueError):
+        scheduler.claim('plain')
+    with TestCase().assertRaises(ValueError):
+        scheduler.record_status('plain')
+    scheduler.cancel('plain')
+    scheduler.collect('plain')
+    scheduler.submit('json', target, (4, 5), max_new_tokens=4, eos=0, token_bytes=mapping)
+    first = scheduler.tick(1)
+    assert first[0].span.tokens == (2,) and first[0].state == 'ready'
+    status = scheduler.record_status('json')
+    assert (status.state, status.completed, status.pending) == ('open', 2, 2)
+    one = scheduler.claim('json', 1)
+    assert [record.index for record in one] == [0]
+    assert one[0].raw == b'{"id": 1, "ok": true}' and one[0].value == {'id': 1, 'ok': True}
+    two = scheduler.claim('json')
+    assert [record.value for record in two] == [{'id': 2, 'ok': False}]
+    second = scheduler.tick(1)
+    assert second[0].span.tokens == (0,) and second[0].state == 'finished'
+    done = scheduler.record_status('json')
+    assert (done.state, done.completed, done.pending) == ('ok', 3, 1)
+    last = scheduler.claim('json')
+    assert [record.raw for record in last] == [b'{"id": 3, "ok": null}']
+    values = [record.value for record in (*one, *two, *last)]
+    assert values == json.loads(mapping[2] + mapping[0])
+    assert scheduler.collect('json').stopped_by == 'eos'
+    return {'streamed_values': values, 'final_state': done.state}
+
+
+def chunking():
+    from prefixpages import ArrayExtractor, RecordChannel
+
+    text = ('[{"name": "héllo→世界", "ok": true}, [1, -2.5e+3, null], '
+            '"x\\ny", "a\\"b\\u00e9", 42]')
+    data = text.encode('utf-8')
+    assert len(data) > len(text)
+    whole = ArrayExtractor()
+    whole.feed(data)
+    assert whole.state == 'end'
+    expected = [(record.index, record.raw, record.value) for record in whole.records]
+    assert [record.value for record in whole.records] == json.loads(text)
+    assert whole.records[2].raw == b'"x\\ny"' and whole.records[3].raw == b'"a\\"b\\u00e9"'
+
+    def extract(chunks):
+        extractor = ArrayExtractor()
+        for chunk in chunks:
+            extractor.feed(chunk)
+        delivered = [(record.index, record.raw, record.value) for record in extractor.records]
+        return delivered, extractor.state
+
+    for size in (1, 2, 3, 5, 7, 13):
+        assert extract(data[offset:offset + size] for offset in range(0, len(data), size)) == (expected, 'end')
+    for cut in range(len(data) + 1):
+        assert extract((data[:cut], data[cut:])) == (expected, 'end')
+    rng = random.Random(20261209)
+    for _ in range(25):
+        chunks, offset = [], 0
+        while offset < len(data):
+            step = rng.randrange(1, 9)
+            chunks.append(data[offset:offset + step])
+            offset += step
+        assert extract(chunks) == (expected, 'end')
+
+    def channel_state(text, limit=None):
+        channel = RecordChannel((text.encode('utf-8'),), max_record_bytes=limit)
+        channel.feed_tokens((0,))
+        channel.finish()
+        return channel.state
+
+    cases = {'[1, 2]': 'ok', '[1, 2]  ': 'ok', '[1, 2': 'truncated', '': 'truncated',
+             '[1,': 'truncated', '[1] x': 'invalid', '{"a": 1}': 'invalid', '[1 2]': 'invalid',
+             '[1,]': 'invalid', '["\\q"]': 'invalid', '["\\u12"]': 'invalid',
+             '[[1], {"a": [true, null]}]': 'ok'}
+    for text, want in cases.items():
+        assert channel_state(text) == want, (text, channel_state(text), want)
+    assert channel_state('["abcde"]', limit=7) == 'ok'
+    assert channel_state('["abcde"]', limit=6) == 'overflow'
+    return {'split_points': len(data) + 1, 'records': len(expected), 'terminal_cases': len(cases) + 2}
+
+
+def backpressure():
+    engine, target, _, scheduler = decode_fixture()
+    mapping = {0: b'2,', 1: b'', 2: b'[1,', 3: b'', 4: b'', 5: b''}
+    scheduler.submit('stream', target, (4, 5), max_new_tokens=6,
+                     token_bytes=mapping, max_unclaimed=2)
+    scheduler.submit('other', target, (2, 3), max_new_tokens=3)
+    assert scheduler.tick(1)[0].request_id == 'stream'
+    assert scheduler.record_status('stream').pending == 1
+    events = scheduler.tick(2)
+    assert [(event.request_id, event.state) for event in events] == [('other', 'ready'), ('stream', 'blocked')]
+    assert scheduler.status('stream').state == 'blocked'
+    assert [event.request_id for event in scheduler.tick(2)] == ['other', 'other']
+    assert scheduler.status('other').state == 'finished'
+    assert [record.value for record in scheduler.claim('stream')] == [1, 2]
+    assert scheduler.status('stream').state == 'ready'
+    scheduler.tick(1)
+    scheduler.tick(1)
+    assert scheduler.status('stream').state == 'blocked'
+    assert [record.value for record in scheduler.claim('stream', 1)] == [2]
+    assert scheduler.status('stream').state == 'ready'
+    assert scheduler.cancel('stream').state == 'cancelled'
+    assert scheduler.record_status('stream').state == 'truncated'
+    assert [record.value for record in scheduler.claim('stream')] == [2]
+    assert scheduler.collect('stream').stopped_by == 'client'
+    assert scheduler.collect('other').stopped_by == 'limit'
+    return {'blocked_states': 2, 'other_tokens': 3, 'claimed_after_cancel': True}
+
+
+def overflow():
+    engine, target, _, scheduler = decode_fixture()
+    mapping = {0: b'{"ok": false}', 1: b'', 2: b'[{"ok": true}, ', 3: b'', 4: b'', 5: b''}
+    scheduler.submit('long', target, (4, 5), max_new_tokens=4,
+                     token_bytes=mapping, max_record_bytes=12)
+    scheduler.submit('calm', target, (2, 3), max_new_tokens=2)
+    assert scheduler.tick(1)[0].request_id == 'long'
+    assert scheduler.record_status('long').completed == 1
+    events = scheduler.tick(2)
+    assert [(event.request_id, event.state) for event in events] == [('calm', 'ready'), ('long', 'finished')]
+    assert scheduler.status('long').stopped_by == 'overflow'
+    status = scheduler.record_status('long')
+    assert (status.state, status.completed, status.pending) == ('overflow', 1, 1)
+    assert [record.value for record in scheduler.claim('long')] == [{'ok': True}]
+    assert [event.request_id for event in scheduler.tick(1)] == ['calm']
+    assert scheduler.collect('long').stopped_by == 'overflow'
+    assert scheduler.collect('calm').stopped_by == 'limit'
+    return {'final_state': status.state, 'delivered': status.completed}
+
+
+def truncated():
+    engine, target, _, scheduler = decode_fixture()
+    mapping = {0: b', {"id": 2', 1: b'', 2: b'[{"id": 1}', 3: b'', 4: b'', 5: b''}
+    scheduler.submit('cut', target, (4, 5), max_new_tokens=2, token_bytes=mapping)
+    events = scheduler.tick(2)
+    assert [event.state for event in events] == ['ready', 'finished']
+    status = scheduler.record_status('cut')
+    assert (status.state, status.completed, status.pending) == ('truncated', 1, 1)
+    assert [record.value for record in scheduler.claim('cut')] == [{'id': 1}]
+    assert scheduler.collect('cut').stopped_by == 'limit'
+    return {'final_state': status.state, 'completed': status.completed}
+
+
 WORKFLOWS = {'reuse': reuse, 'isolate': isolate, 'evict': evict, 'lease': lease, 'tail': tail}
 DECODE_CHECKS = {'agreement': agreement, 'correction': correction, 'fairness': fair_budget,
                  'lifecycle': request_lifecycle, 'pinned': pinned_fallback}
+RECORD_CHECKS = {'claim': claim, 'chunking': chunking, 'backpressure': backpressure,
+                 'overflow': overflow, 'truncated': truncated}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Inspect prefix cache and speculative token traces')
-    parser.add_argument('workflow', nargs='?', default='all', choices=('all', 'decode', *WORKFLOWS, *DECODE_CHECKS))
+    parser.add_argument('workflow', nargs='?', default='all',
+                        choices=('all', 'decode', *WORKFLOWS, *DECODE_CHECKS, *RECORD_CHECKS))
     selection = parser.parse_args().workflow
-    traces = WORKFLOWS | DECODE_CHECKS
+    traces = WORKFLOWS | DECODE_CHECKS | RECORD_CHECKS
     chosen = traces if selection == 'all' else DECODE_CHECKS if selection == 'decode' else {selection: traces[selection]}
     print(json.dumps({'python': platform.python_version(), 'system': platform.system(), 'machine': platform.machine(),
                       'workflows': {label: trace_check() for label, trace_check in chosen.items()}}))

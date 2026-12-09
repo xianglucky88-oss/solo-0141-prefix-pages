@@ -73,6 +73,14 @@
         "prefixpages/session.py",
         "prefixpages/scheduling.py"
       ]
+    },
+    {
+      "id": "records",
+      "responsibility": "词元字节映射、JSON 数组记录提取与待领背压",
+      "paths": [
+        "prefixpages/json_array.py",
+        "prefixpages/records.py"
+      ]
     }
   ],
   "workflows": [
@@ -250,6 +258,85 @@
       "success": "冷路径与独立目标贪心结果一致",
       "failure": "无法分配新页不破坏既有租约",
       "verification": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "id": "claim",
+      "name": "生成期间领取数组记录",
+      "entry": "DecodeScheduler.claim",
+      "module_ids": [
+        "records",
+        "decode"
+      ],
+      "steps": [
+        "按请求提交词元字节映射并在生成中领取已完成记录",
+        "交付内容、顺序与整段文本一次到达一致且正常结束"
+      ],
+      "success": "生成期间按序领取已完成记录且与整段一致",
+      "failure": "无映射或稀疏映射的请求在提交与领取时拒绝",
+      "verification": "python3 -B -m scripts.verify claim"
+    },
+    {
+      "id": "chunking",
+      "name": "分块无关的数组解析",
+      "entry": "ArrayExtractor.feed",
+      "module_ids": [
+        "records"
+      ],
+      "steps": [
+        "同一 UTF-8 文本按字符、转义或记录中途分块喂入",
+        "交付内容、顺序与最终状态同整段一次到达一致"
+      ],
+      "success": "任意分块交付内容、顺序、最终状态同整段",
+      "failure": "非法结构、截断与超限可区分",
+      "verification": "python3 -B -m scripts.verify chunking"
+    },
+    {
+      "id": "backpressure",
+      "name": "待领记录背压暂停",
+      "entry": "DecodeScheduler.claim",
+      "module_ids": [
+        "records",
+        "decode"
+      ],
+      "steps": [
+        "待领记录达到数量上限的请求暂停生成",
+        "领取后恢复且其他请求继续生成与交付"
+      ],
+      "success": "待领达上限暂停该请求且领取后恢复",
+      "failure": "取消等待中的请求可收取且记录仍可领取",
+      "verification": "python3 -B -m scripts.verify backpressure"
+    },
+    {
+      "id": "overflow",
+      "name": "记录超长终止",
+      "entry": "DecodeScheduler.tick",
+      "module_ids": [
+        "records",
+        "decode"
+      ],
+      "steps": [
+        "单条记录超过字节上限即终止该请求",
+        "其他请求继续生成且已交付记录可领取"
+      ],
+      "success": "记录超字节上限终止该请求且不影响其他请求",
+      "failure": "超限与截断、正常结束状态可区分",
+      "verification": "python3 -B -m scripts.verify overflow"
+    },
+    {
+      "id": "truncated",
+      "name": "截断与正常结束区分",
+      "entry": "DecodeScheduler.record_status",
+      "module_ids": [
+        "records",
+        "decode"
+      ],
+      "steps": [
+        "生成结束时数组未闭合标记为截断",
+        "已完成的记录仍可领取且与正常结束可区分"
+      ],
+      "success": "数组未闭合结束标记截断且已交付记录可领取",
+      "failure": "截断与正常结束可区分",
+      "verification": "python3 -B -m scripts.verify truncated"
     }
   ],
   "complexity": {
@@ -263,7 +350,12 @@
       "首处不一致纠错",
       "受限预算下轮转",
       "暂停、终止及会话回收",
-      "全部页锁定时的冷轨迹"
+      "全部页锁定时的冷轨迹",
+      "生成期间领取数组记录",
+      "分块无关的数组解析",
+      "待领记录背压暂停",
+      "记录超长终止",
+      "截断与正常结束区分"
     ]
   }
 }

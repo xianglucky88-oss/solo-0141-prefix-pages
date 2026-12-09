@@ -44,6 +44,11 @@ assert result.logits == engine.cold(scope, request)
 | `PrefixEngine.run` | 淘汰后块数在预算内且冷前缀可重算 | 占用全额度时返回可重试错误并释放临时租约 |
 | `PrefixEngine.reserve` | 热路径持有的键值页在其他请求分配时保持有效 | 关闭租约后拒绝访问并释放引用 |
 | `PrefixEngine.run` | 尾部只参与当前请求且长短请求均保留结果 | 非法 token 和空输入在计算前拒绝 |
+| `DecodeScheduler.claim` | 生成期间按序领取已完成记录且与整段一致 | 无映射或稀疏映射的请求在提交与领取时拒绝 |
+| `ArrayExtractor.feed` | 任意分块的交付内容、顺序与最终状态同整段 | 非法结构、截断与超限可区分 |
+| `DecodeScheduler.claim` | 待领达上限的请求暂停、领取后恢复且他请求继续 | 取消等待中的请求可收取且记录仍可领取 |
+| `DecodeScheduler.tick` | 记录超字节上限即终止该请求且他请求继续 | 超限与截断、正常结束状态可区分 |
+| `DecodeScheduler.record_status` | 数组未闭合结束标记截断且已交付记录可领取 | 截断与正常结束可区分 |
 
 `python3 -B -m scripts.verify <workflow>` 可独立运行一个工作流。完整接口、数据契约和验证边界见 [PROJECT_SPEC.md](PROJECT_SPEC.md)。独立测试套件暂缓，仓库提供生产接口的有界工作流检查。
 
@@ -66,3 +71,18 @@ status = scheduler.collect("request-1")
 ```
 
 目标模型以一次前缀轨迹核对草稿跨度。首个分歧位置以目标 token 纠正，从该位置停止验证后缀。每次 `tick` 在就绪队列间轮转，预算按发出的目标位置扣除。暂停保留已生成上下文，取消后可回收会话。页全部被租约固定时可冷算。
+
+### 生成期间领取 JSON 数组记录
+
+```python
+mapping = {0: b'{"id": 3}]', 1: b'', 2: b'[{"id": 1}, {"id": 2}, ', 3: b'', 4: b'', 5: b''}
+scheduler.submit("json", target, (4, 5), max_new_tokens=4, eos=0,
+                 token_bytes=mapping, max_record_bytes=1024, max_unclaimed=2)
+for event in scheduler.tick(1):
+    print(event.request_id, event.state)
+for record in scheduler.claim("json"):
+    print(record.index, record.raw, record.value)
+print(scheduler.record_status("json").state)
+```
+
+按请求提交词元字节映射后，已生成 token 的字节即时送入该请求的 JSON 数组提取器，数组中已完成的记录在生成期间即可按序领取。同一 UTF-8 文本即使分块落在字符、转义或记录中途，交付的内容、顺序与最终状态与整段一次到达一致。`max_record_bytes` 限制单条记录字节数，`max_unclaimed` 限制未领取记录数量：待领达到上限时该请求暂停生成（状态为 `blocked`），领走后恢复，其他请求不受影响。`record_status` 的最终状态区分 `ok`（正常结束）、`truncated`（输入截断）、`overflow`（记录超长）与 `invalid`（非法结构）。

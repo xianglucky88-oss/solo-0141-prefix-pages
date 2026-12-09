@@ -47,6 +47,26 @@
     {
       "workflow_id": "pinned",
       "command": "python3 -B -m scripts.verify pinned"
+    },
+    {
+      "workflow_id": "claim",
+      "command": "python3 -B -m scripts.verify claim"
+    },
+    {
+      "workflow_id": "chunking",
+      "command": "python3 -B -m scripts.verify chunking"
+    },
+    {
+      "workflow_id": "backpressure",
+      "command": "python3 -B -m scripts.verify backpressure"
+    },
+    {
+      "workflow_id": "overflow",
+      "command": "python3 -B -m scripts.verify overflow"
+    },
+    {
+      "workflow_id": "truncated",
+      "command": "python3 -B -m scripts.verify truncated"
     }
   ]
 }

@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 
+from .records import RecordChannel
 from .scope import Scope
 
 
@@ -23,6 +24,7 @@ class DecodeSession:
     state: str = 'ready'
     stopped_by: str | None = None
     tokens: list[int] = field(default_factory=list)
+    channel: RecordChannel | None = None
 
     @property
     def remaining(self):
